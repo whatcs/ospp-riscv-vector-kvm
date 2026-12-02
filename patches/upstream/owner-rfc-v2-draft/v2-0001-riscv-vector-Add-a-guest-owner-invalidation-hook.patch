@@ -1,0 +1,212 @@
+From c602c25c7ee39d0b6f7d31fb0c8feeaeef5b09c6 Mon Sep 17 00:00:00 2001
+From: Xiaochun Yu <yxcnew@outlook.com>
+Date: Tue, 1 Dec 2026 15:30:46 +0000
+Subject: [RFC PATCH v2 1/3] riscv: vector: Add a guest owner invalidation hook
+
+KVM can avoid restoring a guest Vector register file when it remains
+resident on the same hart, but only if every generic Vector user
+invalidates that ownership before touching the registers.
+
+Add a single RCU-protected invalidation callback and guard its call sites
+with a static key. Hook task save and restore, kernel Vector entry, and the
+resume path for preemptible kernel Vector contexts. With no registered
+consumer, the static key leaves the generic paths disabled.
+
+Do not dispatch the callback from riscv_v_vstate_discard(). The user ecall
+path reaches discard before RCU is watching, and a task can execute in
+userspace with Vector enabled only after riscv_v_vstate_restore() has
+already invalidated a resident guest owner.
+
+Also establish RISCV_PREEMPT_V and enable VS before releasing the CPU
+Vector context during the first preemptible kernel Vector entry. This
+closes the scheduling and migration window between invalidating the owner
+on one hart and using Vector on another.
+
+This patch only establishes the invalidation boundary; it does not change
+KVM behavior.
+
+Development note: OpenAI Codex assisted with source analysis,
+implementation drafting, test orchestration and changelog preparation.
+
+Assisted-by: YuanSheng: deepseek-v4-pro
+Co-developed-by: Quan Zhou <zhouquan@iscas.ac.cn>
+Signed-off-by: Quan Zhou <zhouquan@iscas.ac.cn>
+Signed-off-by: Xiaochun Yu <yxcnew@outlook.com>
+---
+ arch/riscv/include/asm/vector.h        | 35 +++++++++++++++++++
+ arch/riscv/kernel/kernel_mode_vector.c | 47 +++++++++++++++++++++++++-
+ 2 files changed, 81 insertions(+), 1 deletion(-)
+
+diff --git a/arch/riscv/include/asm/vector.h b/arch/riscv/include/asm/vector.h
+index 3381a535a..36bf2b0fe 100644
+--- a/arch/riscv/include/asm/vector.h
++++ b/arch/riscv/include/asm/vector.h
+@@ -9,8 +9,16 @@
+ #include <linux/types.h>
+ #include <uapi/asm-generic/errno.h>
+ 
++enum riscv_v_invalidate_reason {
++	RISCV_V_INVALIDATE_TASK_SAVE,
++	RISCV_V_INVALIDATE_TASK_RESTORE,
++	RISCV_V_INVALIDATE_KERNEL_VECTOR,
++	RISCV_V_INVALIDATE_CPU_STATE,
++};
++
+ #ifdef CONFIG_RISCV_ISA_V
+ 
++#include <linux/jump_label.h>
+ #include <linux/stringify.h>
+ #include <linux/sched.h>
+ #include <linux/sched/task_stack.h>
+@@ -52,6 +60,17 @@ void riscv_v_thread_free(struct task_struct *tsk);
+ void __init riscv_v_setup_ctx_cache(void);
+ void riscv_v_thread_alloc(struct task_struct *tsk);
+ void __init update_regset_vector_info(unsigned long size);
++DECLARE_STATIC_KEY_FALSE(riscv_v_owner_invalidate_key);
++void __riscv_v_owner_invalidate(enum riscv_v_invalidate_reason reason);
++void kvm_riscv_register_vctx_invalidate(void (*func)(enum riscv_v_invalidate_reason reason));
++void kvm_riscv_unregister_vctx_invalidate(void);
++
++static __always_inline void
++riscv_v_owner_invalidate(enum riscv_v_invalidate_reason reason)
++{
++	if (static_branch_unlikely(&riscv_v_owner_invalidate_key))
++		__riscv_v_owner_invalidate(reason);
++}
+ 
+ static inline u32 riscv_v_flags(void)
+ {
+@@ -303,6 +322,12 @@ static inline void __riscv_v_vstate_discard(void)
+ static inline void riscv_v_vstate_discard(struct pt_regs *regs)
+ {
+ 	if (riscv_v_vstate_query(regs)) {
++		/*
++		 * do_trap_ecall_u() reaches here before RCU is watching, so this
++		 * path cannot dispatch the owner callback. A task can execute in
++		 * userspace with Vector enabled only after riscv_v_vstate_restore()
++		 * has invalidated any resident guest owner.
++		 */
+ 		__riscv_v_vstate_discard();
+ 		__riscv_v_vstate_dirty(regs);
+ 	}
+@@ -312,6 +337,7 @@ static inline void riscv_v_vstate_save(struct __riscv_v_ext_state *vstate,
+ 				       struct pt_regs *regs)
+ {
+ 	if (__riscv_v_vstate_check(regs->status, DIRTY)) {
++		riscv_v_owner_invalidate(RISCV_V_INVALIDATE_TASK_SAVE);
+ 		__riscv_v_vstate_save(vstate, vstate->datap);
+ 		__riscv_v_vstate_clean(regs);
+ 	}
+@@ -323,6 +349,7 @@ static inline void riscv_v_vstate_restore(struct __riscv_v_ext_state *vstate,
+ 	WARN_ON_ONCE(preemptible());
+ 
+ 	if (riscv_v_vstate_query(regs)) {
++		riscv_v_owner_invalidate(RISCV_V_INVALIDATE_TASK_RESTORE);
+ 		__riscv_v_vstate_restore(vstate, vstate->datap);
+ 		__riscv_v_vstate_clean(regs);
+ 	}
+@@ -395,6 +422,13 @@ static inline void __switch_to_vector(struct task_struct *prev,
+ 	}
+ 
+ 	if (riscv_preempt_v_started(next)) {
++		/*
++		 * A preemptible kernel Vector user can be scheduled back after a
++		 * vCPU published a guest owner on this hart. Drop that owner before
++		 * the kernel context resumes or restores and overwrites the register
++		 * file.
++		 */
++		riscv_v_owner_invalidate(RISCV_V_INVALIDATE_KERNEL_VECTOR);
+ 		if (next->thread.riscv_v_flags & RISCV_PREEMPT_V_IN_SCHEDULE) {
+ 			next->thread.riscv_v_flags &= ~RISCV_PREEMPT_V_IN_SCHEDULE;
+ 			riscv_v_enable();
+@@ -425,6 +459,7 @@ static inline bool riscv_v_vstate_ctrl_user_allowed(void) { return false; }
+ #define riscv_v_vstate_discard(regs)		do {} while (0)
+ #define riscv_v_vstate_save(vstate, regs)	do {} while (0)
+ #define riscv_v_vstate_restore(vstate, regs)	do {} while (0)
++#define riscv_v_owner_invalidate(reason)	((void)(reason))
+ #define __switch_to_vector(__prev, __next)	do {} while (0)
+ #define riscv_v_vstate_off(regs)		do {} while (0)
+ #define riscv_v_vstate_on(regs)			do {} while (0)
+diff --git a/arch/riscv/kernel/kernel_mode_vector.c b/arch/riscv/kernel/kernel_mode_vector.c
+index b9481a3e4..ab23c333b 100644
+--- a/arch/riscv/kernel/kernel_mode_vector.c
++++ b/arch/riscv/kernel/kernel_mode_vector.c
+@@ -22,6 +22,13 @@
+ 
+ static void (* __rcu kvm_flush_vector_ctx_callback)(void);
+ 
++/*
++ * KVM may leave a guest Vector register file resident on a hart. Keep the
++ * generic Vector paths unchanged until KVM registers the invalidation hook.
++ */
++static void (* __rcu kvm_invalidate_vector_ctx_callback)(enum riscv_v_invalidate_reason reason);
++DEFINE_STATIC_KEY_FALSE(riscv_v_owner_invalidate_key);
++
+ void kvm_riscv_register_vctx_callback(void (*func)(void))
+ {
+ 	if (WARN_ON_ONCE(rcu_access_pointer(kvm_flush_vector_ctx_callback)))
+@@ -38,6 +45,35 @@ void kvm_riscv_unregister_vctx_callback(void)
+ }
+ EXPORT_SYMBOL_GPL(kvm_riscv_unregister_vctx_callback);
+ 
++void kvm_riscv_register_vctx_invalidate(void (*func)(enum riscv_v_invalidate_reason reason))
++{
++	if (WARN_ON_ONCE(rcu_access_pointer(kvm_invalidate_vector_ctx_callback)))
++		return;
++
++	rcu_assign_pointer(kvm_invalidate_vector_ctx_callback, func);
++	static_branch_enable(&riscv_v_owner_invalidate_key);
++}
++EXPORT_SYMBOL_GPL(kvm_riscv_register_vctx_invalidate);
++
++void kvm_riscv_unregister_vctx_invalidate(void)
++{
++	static_branch_disable(&riscv_v_owner_invalidate_key);
++	rcu_assign_pointer(kvm_invalidate_vector_ctx_callback, NULL);
++	synchronize_rcu();
++}
++EXPORT_SYMBOL_GPL(kvm_riscv_unregister_vctx_invalidate);
++
++void __riscv_v_owner_invalidate(enum riscv_v_invalidate_reason reason)
++{
++	void (*invalidate_callback)(enum riscv_v_invalidate_reason reason);
++
++	rcu_read_lock();
++	invalidate_callback = rcu_dereference(kvm_invalidate_vector_ctx_callback);
++	if (invalidate_callback)
++		invalidate_callback(reason);
++	rcu_read_unlock();
++}
++
+ 
+ static inline void riscv_v_start(u32 flags)
+ {
+@@ -106,6 +142,8 @@ static void __riscv_flush_vector_context(void)
+ {
+ 	void (*vcpu_flush_v_callback)(void);
+ 
++	riscv_v_owner_invalidate(RISCV_V_INVALIDATE_KERNEL_VECTOR);
++
+ 	if (riscv_v_flags() & RISCV_V_VCPU_CTX) {
+ 		rcu_read_lock();
+ 		vcpu_flush_v_callback = rcu_dereference(kvm_flush_vector_ctx_callback);
+@@ -181,8 +219,15 @@ static int riscv_v_start_kernel_context(void)
+ 	/* Transfer the ownership of V from user to kernel, then save */
+ 	get_cpu_vector_context();
+ 	__riscv_flush_vector_context();
+-	put_cpu_vector_context();
++	/*
++	 * put_cpu_vector_context() can schedule. Start the preemptible Vector
++	 * context and turn VS on before releasing the CPU context so a switch
++	 * marks the state as IN_SCHEDULE instead of requesting a restore from
++	 * uninitialized kernel Vector memory.
++	 */
+ 	riscv_v_start(RISCV_PREEMPT_V);
++	riscv_v_enable();
++	put_cpu_vector_context();
+ 	return 0;
+ }
+ 
+-- 
+2.43.0
+

@@ -1,0 +1,110 @@
+From db7f85ab4d933f150a0e000f4eb9bd1e1885d043 Mon Sep 17 00:00:00 2001
+From: Xiaochun Yu <yxcnew@outlook.com>
+Date: Tue, 1 Dec 2026 16:05:27 +0000
+Subject: [RFC PATCH v2 0/3] RISC-V: KVM: Preserve resident guest Vector state
+
+kvm_arch_vcpu_put() saves the guest Vector state and restores the host
+register file. A later vCPU load on the same hart saves the host again and
+requests a full guest restore, even when no host user touched the Vector
+data registers in between.
+
+This RFC keeps the guest Vector register file resident across a vCPU
+put/load pair when it is safe to do so. A matching load restores only the
+control CSRs; all uncertain cases retain the existing full-restore path.
+
+The series is intentionally conservative:
+
+- every dirty vCPU put still saves the guest state, so guest memory remains
+  authoritative for migration and userspace access;
+- a per-hart owner records an opaque vCPU identity, an allocation cookie and
+  a state generation, without retaining a dereferenceable vCPU pointer;
+- task Vector save/restore, kernel-mode Vector use, preemptible kernel Vector
+  task resume and CPU state changes invalidate a resident guest before the
+  registers can be reused;
+- reset, dirty saves and KVM_SET_ONE_REG advance the generation;
+- KVM_SET_ONE_REG advances the generation before copy_from_user(), because a
+  partial copy can modify the destination and still return EFAULT;
+- the optimization is guarded by a read-only module parameter and defaults to
+  disabled. The generic invalidation sites are guarded by a static key.
+
+Patch 1 establishes the generic invalidation boundary without changing KVM
+behavior. Patch 2 adds the owner tracking, CSR-only restore and tracepoints.
+Patch 3 adds focused lifetime, ONE_REG and partial-fault regression tests.
+
+Validation on Torvalds master 19cc08c1a6a6:
+
+- CONFIG_RISCV_ISA_V=y, CONFIG_RISCV_ISA_V_PREEMPTIVE=y and CONFIG_KVM=m:
+  full Image and arch/riscv/kvm/kvm.ko build;
+- CONFIG_RISCV_ISA_V=n and CONFIG_KVM=m: all RISC-V KVM objects and kvm.o
+  build from a clean output directory;
+- all three RISC-V KVM selftests cross-compile;
+- lifetime, ONE_REG and partial-fault tests pass once each with the fast path
+  disabled and enabled;
+- host RVV passes after the fast path is enabled;
+- nested KVM reports enabled=true and present=true, and RVV passes 3/3;
+- the nested smoke trace records 3435/3435 entries, six full restores, 851
+  CSR-only restores and 852 owner hits, with no trace-buffer overwrite;
+- no emergency, alert, critical, error, RCU, warning, oops or call-trace output
+  was present in the L1 dmesg checks.
+
+Development note: OpenAI Codex was used in an extended interactive session to
+assist with source analysis, implementation and selftest drafting, experiment
+orchestration, patch review and changelog preparation. The build and runtime
+results above were collected from the stated test environment rather than
+inferred by the model.
+
+The nested QEMU result demonstrates functional behavior and event counts only;
+it is not presented as a performance result. Hardware performance measurement
+remains future work.
+
+Changes in v2:
+
+- do not invoke the invalidation callback from riscv_v_vstate_discard(), which
+  can run before RCU is watching on the user ecall path;
+- close a scheduling and migration window during the first preemptible kernel
+  Vector entry by retaining the CPU Vector context until VS is enabled;
+- document kvm.vector_owner_fastpath;
+- keep each selftest Vector access and bare SBI exit in one inline assembly
+  block so a C call cannot clobber caller-saved v0;
+- retain a keeper VM in the lifetime test so last-VM teardown cannot erase the
+  per-hart state that the test is intended to exercise;
+- use common selftest helpers and add focused regression coverage for the
+  corrected boundaries;
+- rebase onto current Torvalds master; the separately posted no-Vector build
+  fix is now present in the base and no longer a prerequisite of this series.
+
+Feedback is especially welcome on whether the generic invalidation callback is
+an acceptable RISC-V Vector/KVM boundary, whether the default-off module
+parameter is useful for the first version, and whether the behavior patch
+should be split further after the interface direction is agreed.
+
+Xiaochun Yu (3):
+  riscv: vector: Add a guest owner invalidation hook
+  RISC-V: KVM: Preserve guest Vector state across vCPU put/load
+  KVM: riscv: selftests: Add Vector owner regression tests
+
+ .../admin-guide/kernel-parameters.txt         |   6 +
+ arch/riscv/include/asm/kvm_host.h             |   4 +
+ arch/riscv/include/asm/kvm_vcpu_vector.h      |  54 +++-
+ arch/riscv/include/asm/processor.h            |   1 +
+ arch/riscv/include/asm/vector.h               |  35 +++
+ arch/riscv/kernel/kernel_mode_vector.c        |  47 +++-
+ arch/riscv/kvm/trace.h                        |  97 +++++++
+ arch/riscv/kvm/vcpu.c                         |  54 +++-
+ arch/riscv/kvm/vcpu_vector.c                  | 248 +++++++++++++++++-
+ tools/testing/selftests/kvm/Makefile.kvm      |   3 +
+ .../kvm/riscv/vector_owner_fault_test.c       | 110 ++++++++
+ .../kvm/riscv/vector_owner_lifetime_test.c    |  94 +++++++
+ .../kvm/riscv/vector_owner_onereg_test.c      | 145 ++++++++++
+ .../selftests/kvm/riscv/vector_owner_test.h   |  85 ++++++
+ 14 files changed, 958 insertions(+), 25 deletions(-)
+ create mode 100644 tools/testing/selftests/kvm/riscv/vector_owner_fault_test.c
+ create mode 100644 tools/testing/selftests/kvm/riscv/vector_owner_lifetime_test.c
+ create mode 100644 tools/testing/selftests/kvm/riscv/vector_owner_onereg_test.c
+ create mode 100644 tools/testing/selftests/kvm/riscv/vector_owner_test.h
+
+
+base-commit: 19cc08c1a6a650f8e54c0461ff198be6448f425d
+-- 
+2.43.0
+

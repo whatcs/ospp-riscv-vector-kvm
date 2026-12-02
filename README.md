@@ -5,17 +5,18 @@ OSPP project materials for optimizing RISC-V Vector context scheduling in Linux/
 本仓库保存项目的设计文档、开发阶段补丁、测试脚本和精选验证证据。owner 优化 RFC v0
 已经投稿至 Linux RISC-V/KVM 邮件列表并进入评审，尚未合入 Linux 主线。
 
-## Delivery snapshot (2026-11-18)
+## Delivery snapshot (2026-12-02)
 
-- owner 优化 RFC v0 已公开发送，当前未发现邮件列表上的公开评审回复；后续不重复发送同一版，
-  只在收到反馈或形成明确修订后准备 v1；
-- RFC v0 的构建与运行验证固定在 Torvalds master `21a7f44fd076`，并不声称已经在今天的
-  最新 master 上重新验证；
+- owner 优化 RFC v0 已公开发送；Sashiko 自动审查指出的 RCU、preemptible kernel Vector
+  和 selftest 可靠性问题已逐项修复，Anup Patel 已请求更多人工审阅；
+- 修订版已迁移到 Torvalds master `19cc08c1a6a6`，完成 V=y/V=n 构建、fastpath N/Y
+  selftest、Host/L2 RVV、trace 和 dmesg 验证；下一封公开邮件应编号为 RFC v2，但当前尚未发送；
 - 单独投稿的 `CONFIG_RISCV_ISA_V=n` 构建修复与上游提交
   [`2ddd9c19780f`](https://git.kernel.org/torvalds/c/2ddd9c19780f) 等价。上游合入的是
   Zhanpeng Zhang 的实现，不应表述为本项目补丁被合入；未来 rebase 时直接使用上游版本；
 - 当前交付范围、七项产出索引、验证边界和仓库审计结果见
-  [`docs/27-社区反馈与导师交付状态.md`](docs/27-社区反馈与导师交付状态.md)。
+  [`docs/27-社区反馈与导师交付状态.md`](docs/27-社区反馈与导师交付状态.md)；最新主线迁移与
+  验证记录见 [`docs/28-RFC-v2最新主线迁移与验证.md`](docs/28-RFC-v2最新主线迁移与验证.md)。
 
 ## Project goal
 
@@ -46,21 +47,24 @@ uncertain or invalidated state falls back to the existing full-restore path.
 ```text
 docs/                 调研、调用链、设计、安全论证、执行计划和最终状态
 patches/development/  开发阶段补丁快照；不是正式上游投稿系列
+patches/upstream/     当前上游邮件候选；发送前仍需人工复核
 tests/lab/            构建、启动和定向回归脚本
 tests/kvm-selftests/  KVM/RISC-V Vector owner 自测候选
 evidence/final/       精选最终 selftest 日志和 trace
 evidence/performance-proxy/  A/B 与 RFC 冒烟原始证据压缩包及复核说明
+evidence/rfc-v2-latest/  最新主线启动日志、dmesg 与嵌套 KVM trace
 ```
 
 建议从以下文档开始阅读：
 
 1. `docs/27-社区反馈与导师交付状态.md`
 2. `docs/03-RISC-V-Vector与KVM上下文调研报告.md`
-3. `docs/04-RISC-V-Vector调用链与时序图.md`
-4. `docs/13-M1C-默认关闭快路径原型与AB结果.md`
-5. `docs/16-ABI隔离与安全不变量论证.md`
-6. `docs/19-Linux7.3最终验证状态.md`
-7. `docs/26-现有环境性能代理量化.md`
+3. `docs/28-RFC-v2最新主线迁移与验证.md`
+4. `docs/04-RISC-V-Vector调用链与时序图.md`
+5. `docs/13-M1C-默认关闭快路径原型与AB结果.md`
+6. `docs/16-ABI隔离与安全不变量论证.md`
+7. `docs/19-Linux7.3最终验证状态.md`
+8. `docs/26-现有环境性能代理量化.md`
 
 ## Upstream status
 
@@ -77,26 +81,30 @@ The intended author identity is:
 Xiaochun Yu <yxcnew@outlook.com>
 ```
 
-The current action is to wait for maintainer/CI feedback and prepare a revised series only when warranted;
-the same RFC v0 must not be resent.
+The public RFC received automated review, and Anup Patel requested additional human review. A revised
+RFC v2 candidate is prepared and validated locally, but has not been sent. The same RFC v0 must not be
+resent; the next public revision should incorporate any further human design feedback first.
 
 ## Baseline and validation
 
-RFC v0 validated baseline:
+Latest revised candidate baseline:
 
 ```text
 Torvalds master
-21a7f44fd076
+19cc08c1a6a6
 ```
 
-The series passed `CONFIG_RISCV_ISA_V=y/n` full Image/modules builds, fast-path Y/N directed KVM tests,
-nested KVM/RVV smoke and final severe-kernel-log checks. Earlier Linux 7.3 validation also covered
-upstream `get-reg-list` and relevant RISC-V Vector kselftests. See
-`docs/19-Linux7.3最终验证状态.md` and `docs/26-现有环境性能代理量化.md` for scope and limitations.
+The revised series passed a V=y full Image and KVM module build, a V=n all-KVM-object build,
+fast-path Y/N directed KVM tests, Host RVV, nested KVM/RVV smoke and final severe-kernel-log checks.
+The original RFC v0 had separate full V=y/V=n Image/modules validation on `21a7f44fd076`; earlier Linux
+7.3 validation also covered upstream `get-reg-list` and relevant RISC-V Vector kselftests. See
+`docs/28-RFC-v2最新主线迁移与验证.md`, `docs/19-Linux7.3最终验证状态.md` and
+`docs/26-现有环境性能代理量化.md` for scope and limitations.
 
 ## Notice
 
 - `patches/development/` records the implementation history and must not be sent upstream as-is.
+- `patches/upstream/owner-rfc-v2-draft/` is a review candidate, not proof that RFC v2 has been sent.
 - Generated build trees, VM images, credentials, private keys, temporary worktrees and large repetitive
   traces are intentionally excluded.
 - This repository is an engineering archive and portfolio aid; the Linux mailing-list discussion remains

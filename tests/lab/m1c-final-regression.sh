@@ -34,7 +34,7 @@ l2_ssh()
 echo 0 > "$tracefs/tracing_on"
 echo 0 > "$tracefs/events/kvm/enable"
 echo > "$tracefs/trace"
-echo 1 > "$tracefs/events/kvm/kvm_riscv_vector_shadow/enable"
+echo 1 > "$tracefs/events/kvm/kvm_riscv_vector_owner/enable"
 echo 1 > "$tracefs/events/kvm/kvm_riscv_vector_restore_request/enable"
 echo 1 > "$tracefs/events/kvm/kvm_riscv_vector_restore/enable"
 echo 1 > "$tracefs/tracing_on"
@@ -53,8 +53,8 @@ grep 'entries-in-buffer' "$trace"
 awk '
 	/kvm_riscv_vector_restore:/ && /mode: full/ { full++ }
 	/kvm_riscv_vector_restore:/ && /mode: csr/ { csr++ }
-	/kvm_riscv_vector_shadow:/ && /action: load/ && /reason: hit/ { hit++ }
-	/kvm_riscv_vector_shadow:/ && /action: put/ && /reason: put_candidate/ { put++ }
+	/kvm_riscv_vector_owner:/ && /action: load/ && /reason: hit/ { hit++ }
+	/kvm_riscv_vector_owner:/ && /action: put/ && /reason: put_candidate/ { put++ }
 	END { printf "full=%d csr=%d hit=%d put_candidate=%d\n", full, csr, hit, put }
 ' "$trace"
 sha256sum "$trace" "$rvv_log"
