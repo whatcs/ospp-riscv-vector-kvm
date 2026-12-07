@@ -47,15 +47,27 @@ Validation on Torvalds master 19cc08c1a6a6:
 - no emergency, alert, critical, error, RCU, warning, oops or call-trace output
   was present in the L1 dmesg checks.
 
+In a controlled A/B run of the same RVV correctness workload, both modes
+passed 30/30 iterations. With the fast path disabled, all 2194 restore events
+were full register-file restores. With it enabled, six restores were full and
+1948 used the CSR-only path, reducing full restore events by 99.7265%. At
+VLEN=256, those 1948 CSR-only events correspond to 1.90234375 MiB of v0-v31
+architectural state that did not need to be reloaded.
+
+These are event-count and architectural-work proxies collected in the nested
+QEMU/KVM test environment. They are not cache or DRAM traffic measurements,
+and are not presented as an execution-time speedup. Absolute latency and
+end-to-end performance still require RISC-V Vector hardware.
+
+Previous RFC:
+
+  https://lore.kernel.org/r/OSQPR01MB63265385597FE472C4209353C2602@OSQPR01MB6326.apcprd01.prod.exchangelabs.com/
+
 Development note: OpenAI Codex was used in an extended interactive session to
 assist with source analysis, implementation and selftest drafting, experiment
 orchestration, patch review and changelog preparation. The build and runtime
 results above were collected from the stated test environment rather than
 inferred by the model.
-
-The nested QEMU result demonstrates functional behavior and event counts only;
-it is not presented as a performance result. Hardware performance measurement
-remains future work.
 
 Changes in v2:
 

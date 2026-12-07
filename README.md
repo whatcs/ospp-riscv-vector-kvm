@@ -5,7 +5,7 @@ OSPP project materials for optimizing RISC-V Vector context scheduling in Linux/
 本仓库保存项目的设计文档、开发阶段补丁、测试脚本和精选验证证据。owner 优化 RFC v0
 已经投稿至 Linux RISC-V/KVM 邮件列表并进入评审，尚未合入 Linux 主线。
 
-## Delivery snapshot (2026-12-02)
+## Delivery snapshot (reviewer index refreshed 2026-12-07)
 
 - owner 优化 RFC v0 已公开发送；Sashiko 自动审查指出的 RCU、preemptible kernel Vector
   和 selftest 可靠性问题已逐项修复，Anup Patel 已请求更多人工审阅；
@@ -17,6 +17,17 @@ OSPP project materials for optimizing RISC-V Vector context scheduling in Linux/
 - 当前交付范围、七项产出索引、验证边界和仓库审计结果见
   [`docs/27-社区反馈与导师交付状态.md`](docs/27-社区反馈与导师交付状态.md)；最新主线迁移与
   验证记录见 [`docs/28-RFC-v2最新主线迁移与验证.md`](docs/28-RFC-v2最新主线迁移与验证.md)。
+
+## Patch review entry point
+
+给导师或评审人查看时，优先使用以下入口；它们共同组成一版补丁系列，而不是整个 GitHub
+仓库都作为补丁提交：
+
+1. [RFC v2 封面邮件（0/3，含优化对比数据）](patches/upstream/owner-rfc-v2-draft/v2-0000-cover-letter.patch)
+2. [补丁 1/3：通用 Vector owner 失效接口](patches/upstream/owner-rfc-v2-draft/v2-0001-riscv-vector-Add-a-guest-owner-invalidation-hook.patch)
+3. [补丁 2/3：KVM owner 与 CSR-only restore](patches/upstream/owner-rfc-v2-draft/v2-0002-RISC-V-KVM-Preserve-guest-Vector-state-across-vCP.patch)
+4. [补丁 3/3：KVM 回归测试](patches/upstream/owner-rfc-v2-draft/v2-0003-KVM-riscv-selftests-Add-Vector-owner-regression-t.patch)
+5. [给导师的补丁交付说明](docs/29-RFC-v2补丁交付说明.md)
 
 ## Project goal
 
